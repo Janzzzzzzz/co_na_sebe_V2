@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Co na sebe</string>
+    <string name="widget_name">Weather Character</string>
+    <string name="widget_description">Borderless transparent weather character matching current outfit conditions.</string>
+    <string name="widget_character_content_desc">Weather outfit character</string>
+</resources>
