@@ -6,8 +6,19 @@ import com.example.co_na_sebe_v2.data.local.WeatherCache
 import com.example.co_na_sebe_v2.data.remote.NetworkModule
 import com.example.co_na_sebe_v2.data.repository.WeatherRepository
 import com.example.co_na_sebe_v2.widget.WeatherWidgetUpdater
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class CoNaSebeApp : Application() {
+
+    /**
+     * Application-scoped coroutine scope so DataStore horizon persistence and immediate
+     * widget refreshes finish reliably even if the user immediately backgrounds the Activity.
+     */
+    val applicationScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 
     val preferencesStore: AppPreferencesStore by lazy {
         AppPreferencesStore(applicationContext)

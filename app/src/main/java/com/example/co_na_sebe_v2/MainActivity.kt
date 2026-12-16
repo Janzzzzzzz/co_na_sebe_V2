@@ -4,7 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.co_na_sebe_v2.ui.screen.WeatherScreen
@@ -24,6 +28,7 @@ class MainActivity : ComponentActivity() {
                 val weatherViewModel: WeatherViewModel = viewModel(
                     factory = WeatherViewModel.factory(
                         repository = app.repository,
+                        applicationScope = app.applicationScope,
                         onAppearanceEvaluatedForWidget = { appearance ->
                             WeatherWidgetUpdater.updateWidgetsWithAppearance(
                                 context = applicationContext,
@@ -39,6 +44,21 @@ class MainActivity : ComponentActivity() {
                     ),
                 )
                 val uiState by weatherViewModel.uiState.collectAsStateWithLifecycle()
+
+                // Guarantee any in-flight slider horizon adjustment is flushed to DataStore and
+                // synced to the home screen widget when the user navigates to the home screen.
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner, weatherViewModel) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_STOP) {
+                            weatherViewModel.commitSelectedHourIndex()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
 
                 WeatherScreen(
                     uiState = uiState,

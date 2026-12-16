@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.widget.RemoteViews
 import androidx.annotation.DrawableRes
 import androidx.work.Constraints
@@ -26,6 +27,7 @@ import java.util.concurrent.TimeUnit
 
 object WeatherWidgetUpdater {
 
+    private const val TAG = "WeatherWidgetSync"
     private const val PERIODIC_WORK_NAME = "weather_character_widget_periodic_sync"
     private const val IMMEDIATE_WORK_NAME = "weather_character_widget_immediate_sync"
     internal const val KEY_FORCE_REFRESH = "force_refresh"
@@ -127,10 +129,21 @@ object WeatherWidgetUpdater {
         val app = context.applicationContext as CoNaSebeApp
         val liveAppearance = runCatching {
             val forecast = app.repository.loadActiveForecast(forceRefresh = forceRefresh)
-            WeatherEvaluator.appearanceForHorizon(
+            val evaluatedHour = forecast.hours.getOrNull(
+                forecast.selectedHorizonHours.coerceIn(0, (forecast.hours.size - 1).coerceAtLeast(0)),
+            )
+            val appearance = WeatherEvaluator.appearanceForHorizon(
                 hours = forecast.hours,
                 selectedHorizonHours = forecast.selectedHorizonHours,
             )
+            Log.d(
+                TAG,
+                "Widget sync: title='${forecast.title}' dual=${forecast.isDualCity} " +
+                    "horizon=0..${forecast.selectedHorizonHours} " +
+                    "minTemp=${evaluatedHour?.windowMinApparentTemperatureC} " +
+                    "maxRain=${evaluatedHour?.windowMaxPrecipitationProbability}% -> $appearance",
+            )
+            appearance
         }.getOrNull()
 
         val resolvedAppearance = liveAppearance ?: app.repository.lastKnownWidgetAppearance()

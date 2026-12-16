@@ -85,6 +85,7 @@ private data class ProjectedShadowAnchor(
 fun Character3DStage(
     targetAppearance: CharacterAppearance,
     modifier: Modifier = Modifier,
+    isLandscape: Boolean = false,
 ) {
     val isInPreview = LocalInspectionMode.current
     if (isInPreview) {
@@ -184,9 +185,17 @@ fun Character3DStage(
     }
 
     // Locked camera framing: centered on character torso with comfortable headroom for umbrella.
+    // Slightly closer in landscape so the full-height right-hand stage feels large and prominent.
     val cameraNode = rememberCameraNode(engine) {
-        position = Position(x = 0f, y = 1.06f, z = 3.85f)
-        lookAt(Position(x = 0f, y = 0.98f, z = 0f))
+        position = if (isLandscape) {
+            Position(x = 0f, y = 1.06f, z = 3.45f)
+        } else {
+            Position(x = 0f, y = 1.06f, z = 3.85f)
+        }
+        lookAt(
+            if (isLandscape) Position(x = 0f, y = 1.02f, z = 0f)
+            else Position(x = 0f, y = 0.98f, z = 0f),
+        )
     }
 
     val modelInstance = rememberModelInstance(modelLoader, CHARACTER_ASSET_PATH)

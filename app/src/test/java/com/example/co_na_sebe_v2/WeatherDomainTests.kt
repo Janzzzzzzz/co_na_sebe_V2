@@ -450,4 +450,43 @@ class WeatherDomainTests {
         assertEquals(OutfitTier.SUMMER, evaluated[0].appearance.outfit)
         assertFalse(evaluated[0].appearance.hasUmbrella)
     }
+
+    @Test
+    fun widgetDualCityHorizon_switchesFromCoolAtHour0ToWinterAcrossSelectedHorizon() {
+        // Real-world "práce" (Kolín + Praha) scenario:
+        // Hour 0 (14:00): Kolín 6.6°C, Praha 5.5°C -> COOL (orange jacket)
+        // Hour 1 (15:00): Kolín 6.8°C, Praha 5.3°C -> COOL
+        // Hour 2 (16:00): Kolín 6.1°C, Praha 5.4°C -> COOL
+        // Hour 3 (17:00): Kolín 4.8°C, Praha 4.9°C -> WINTER (parka + beanie)
+        // Hour 4 (18:00): Kolín 3.7°C, Praha 4.3°C -> WINTER
+        val kolin = listOf(
+            HourlyWeatherPoint("2026-12-16T14:00", "14:00", 6.6, 8.6, 0, 0.0, 2),
+            HourlyWeatherPoint("2026-12-16T15:00", "15:00", 6.8, 8.5, 0, 0.0, 3),
+            HourlyWeatherPoint("2026-12-16T16:00", "16:00", 6.1, 7.9, 0, 0.0, 2),
+            HourlyWeatherPoint("2026-12-16T17:00", "17:00", 4.8, 6.6, 0, 0.0, 2),
+            HourlyWeatherPoint("2026-12-16T18:00", "18:00", 3.7, 5.8, 0, 0.0, 2),
+        )
+        val praha = listOf(
+            HourlyWeatherPoint("2026-12-16T14:00", "14:00", 5.5, 8.2, 0, 0.0, 3),
+            HourlyWeatherPoint("2026-12-16T15:00", "15:00", 5.3, 7.9, 0, 0.0, 2),
+            HourlyWeatherPoint("2026-12-16T16:00", "16:00", 5.4, 7.7, 0, 0.0, 2),
+            HourlyWeatherPoint("2026-12-16T17:00", "17:00", 4.9, 7.1, 0, 0.0, 1),
+            HourlyWeatherPoint("2026-12-16T18:00", "18:00", 4.3, 6.3, 0, 0.0, 2),
+        )
+
+        val evaluated = WeatherEvaluator.evaluateDual(
+            primary = DefaultLocations.KOLIN,
+            primaryPoints = kolin,
+            secondary = DefaultLocations.PRAGUE,
+            secondaryPoints = praha,
+        )
+
+        val hour0Appearance = WeatherEvaluator.appearanceForHorizon(evaluated, 0)!!
+        assertEquals(OutfitTier.COOL, hour0Appearance.outfit)
+        assertEquals(R.drawable.widget_cool, OutfitMapper.widgetDrawableRes(hour0Appearance))
+
+        val horizon4Appearance = WeatherEvaluator.appearanceForHorizon(evaluated, 4)!!
+        assertEquals(OutfitTier.WINTER, horizon4Appearance.outfit)
+        assertEquals(R.drawable.widget_winter, OutfitMapper.widgetDrawableRes(horizon4Appearance))
+    }
 }

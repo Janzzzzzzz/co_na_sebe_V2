@@ -13,6 +13,7 @@ import com.example.co_na_sebe_v2.domain.model.ActiveSelection
 import com.example.co_na_sebe_v2.domain.model.CharacterAppearance
 import com.example.co_na_sebe_v2.domain.model.CityCombination
 import com.example.co_na_sebe_v2.domain.model.DayOfWeekUtil
+import com.example.co_na_sebe_v2.domain.model.EvaluatedHourWeather
 import com.example.co_na_sebe_v2.domain.model.HourlyWeatherPoint
 import com.example.co_na_sebe_v2.domain.model.WeatherForecastResult
 import com.example.co_na_sebe_v2.domain.model.WeatherLocation
@@ -20,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class WeatherRepository(
@@ -28,6 +31,8 @@ class WeatherRepository(
     private val preferencesStore: AppPreferencesStore,
     private val cache: WeatherCache,
 ) {
+    private val horizonMutex = Mutex()
+
     val preferencesFlow: Flow<AppPreferencesState> = preferencesStore.preferencesFlow
 
     suspend fun searchLocations(query: String): List<WeatherLocation> = withContext(Dispatchers.IO) {
@@ -49,15 +54,24 @@ class WeatherRepository(
 
     /**
      * Single source of truth used by both the main app and the home screen widget.
-     * Resolves the active single city or weekday dual-city combination from DataStore,
-     * evaluates hourly Open-Meteo data with identical worst-case & outfit rules,
-     * and persists the current hour's evaluated appearance for instant widget rendering.
+     * Resolves the active single city or weekday dual-city combination AND `selectedHorizonHours`
+     * from DataStore, evaluates hourly Open-Meteo data with identical `0..H` worst-case &
+     * outfit/umbrella rules, and persists the resulting horizon appearance for instant widget
+     * rendering.
      */
     suspend fun loadActiveForecast(
         forceRefresh: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
+        horizonOverride: Int? = null,
     ): WeatherForecastResult = withContext(Dispatchers.IO) {
+        if (horizonOverride != null) {
+            horizonMutex.withLock {
+                preferencesStore.setSelectedHorizonHours(horizonOverride)
+            }
+        }
         val prefs = preferencesStore.currentPreferences()
+        val effectiveHorizon = (horizonOverride ?: prefs.selectedHorizonHours)
+            .coerceIn(0, WeatherEvaluator.FORECAST_HOURS - 1)
         val resolved = WeekdayCombinationResolver.resolve(
             autoWeekdayEnabled = prefs.autoWeekdayEnabled,
             savedCombinations = prefs.savedCombinations,
@@ -82,7 +96,7 @@ class WeatherRepository(
                     activeCombinationId = null,
                     hours = evaluated,
                     fetchedAtMillis = cached.fetchedAtMillis,
-                    selectedHorizonHours = prefs.selectedHorizonHours,
+                    selectedHorizonHours = effectiveHorizon,
                 )
             }
 
@@ -126,16 +140,22 @@ class WeatherRepository(
                     activeCombinationId = selection.combinationId,
                     hours = evaluated,
                     fetchedAtMillis = minOf(primaryCached.fetchedAtMillis, secondaryCached.fetchedAtMillis),
-                    selectedHorizonHours = prefs.selectedHorizonHours,
+                    selectedHorizonHours = effectiveHorizon,
                 )
             }
         }
 
-        WeatherEvaluator.appearanceForHorizon(
-            hours = result.hours,
-            selectedHorizonHours = result.selectedHorizonHours,
-        )?.let { horizonAppearance ->
-            preferencesStore.saveLastWidgetAppearance(horizonAppearance)
+        // Persist the evaluated appearance for the latest selected horizon atomically so a
+        // concurrent slider adjustment is never overwritten by an older forecast load.
+        horizonMutex.withLock {
+            val latestHorizon = preferencesStore.currentPreferences().selectedHorizonHours
+                .coerceIn(0, (result.hours.size - 1).coerceAtLeast(0))
+            WeatherEvaluator.appearanceForHorizon(
+                hours = result.hours,
+                selectedHorizonHours = latestHorizon,
+            )?.let { horizonAppearance ->
+                preferencesStore.saveLastWidgetAppearance(horizonAppearance)
+            }
         }
         result
     }
@@ -144,12 +164,25 @@ class WeatherRepository(
         preferencesStore.readLastWidgetAppearance()
     }
 
-    suspend fun setSelectedHorizonHours(horizonHours: Int) {
-        preferencesStore.setSelectedHorizonHours(horizonHours)
-    }
-
-    suspend fun saveLastWidgetAppearance(appearance: CharacterAppearance) {
-        preferencesStore.saveLastWidgetAppearance(appearance)
+    /**
+     * Serializes persisting [horizonHours] and its evaluated [CharacterAppearance] in DataStore
+     * so rapid slider scrubbing or background transitions never write out-of-order values.
+     */
+    suspend fun persistSelectedHorizon(
+        horizonHours: Int,
+        evaluatedHours: List<EvaluatedHourWeather>? = null,
+    ): CharacterAppearance? = withContext(Dispatchers.IO) {
+        horizonMutex.withLock {
+            val clamped = horizonHours.coerceIn(0, WeatherEvaluator.FORECAST_HOURS - 1)
+            preferencesStore.setSelectedHorizonHours(clamped)
+            val appearance = evaluatedHours?.let {
+                WeatherEvaluator.appearanceForHorizon(it, clamped)
+            }
+            if (appearance != null) {
+                preferencesStore.saveLastWidgetAppearance(appearance)
+            }
+            appearance
+        }
     }
 
     private suspend fun fetchOrGetCachedCity(
