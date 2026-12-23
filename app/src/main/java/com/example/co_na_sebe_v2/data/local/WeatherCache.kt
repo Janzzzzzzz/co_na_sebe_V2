@@ -54,22 +54,45 @@ class WeatherCache(
         const val DEFAULT_TTL_MILLIS: Long = 45L * 60L * 1000L // 45 minutes
 
         /**
-         * Slices a 48-hour forecast list to the rolling 24 hours starting at the location's
+         * Slices a 48-hour forecast list to [slotCount] rolling hourly points starting at the
+         * location's current local hour based on [utcOffsetSeconds].
+         * Using 25 slots covers `0` (Now) through `24` (`+24h`) inclusive.
+         */
+        fun sliceRollingForecast(
+            allPoints: List<HourlyWeatherPoint>,
+            utcOffsetSeconds: Int,
+            nowMillis: Long = System.currentTimeMillis(),
+            slotCount: Int = 25,
+        ): List<HourlyWeatherPoint> {
+            if (allPoints.isEmpty()) return emptyList()
+            val targetSize = slotCount.coerceAtLeast(1)
+            val currentIsoHour = formatShiftedIsoHour(nowMillis, utcOffsetSeconds)
+            val matchedIndex = allPoints.indexOfFirst { it.isoTime >= currentIsoHour }
+            if (matchedIndex < 0) {
+                return allPoints.takeLast(minOf(targetSize, allPoints.size))
+            }
+            val sliced = allPoints.drop(matchedIndex).take(targetSize)
+            return if (sliced.isNotEmpty()) {
+                sliced
+            } else {
+                allPoints.takeLast(minOf(targetSize, allPoints.size))
+            }
+        }
+
+        /**
+         * Slices a 48-hour forecast list to 24 rolling hours starting at the location's
          * current local hour based on [utcOffsetSeconds].
          */
         fun sliceRolling24Hours(
             allPoints: List<HourlyWeatherPoint>,
             utcOffsetSeconds: Int,
             nowMillis: Long = System.currentTimeMillis(),
-        ): List<HourlyWeatherPoint> {
-            if (allPoints.isEmpty()) return emptyList()
-            val currentIsoHour = formatShiftedIsoHour(nowMillis, utcOffsetSeconds)
-            val startIndex = allPoints.indexOfFirst { it.isoTime >= currentIsoHour }
-                .takeIf { it >= 0 }
-                ?: 0
-            val sliced = allPoints.drop(startIndex).take(24)
-            return if (sliced.size >= 24) sliced else allPoints.takeLast(minOf(24, allPoints.size))
-        }
+        ): List<HourlyWeatherPoint> = sliceRollingForecast(
+            allPoints = allPoints,
+            utcOffsetSeconds = utcOffsetSeconds,
+            nowMillis = nowMillis,
+            slotCount = 24,
+        )
 
         internal fun formatShiftedIsoHour(nowMillis: Long, utcOffsetSeconds: Int): String {
             val shiftedMillis = nowMillis + utcOffsetSeconds * 1000L

@@ -8,6 +8,7 @@ import com.example.co_na_sebe_v2.domain.evaluator.WeatherEvaluator
 import com.example.co_na_sebe_v2.domain.model.ActiveSelection
 import com.example.co_na_sebe_v2.domain.model.CharacterAppearance
 import com.example.co_na_sebe_v2.domain.model.CityCombination
+import com.example.co_na_sebe_v2.domain.model.DisplayMode
 import com.example.co_na_sebe_v2.domain.model.EvaluatedHourWeather
 import com.example.co_na_sebe_v2.domain.model.WeatherLocation
 import kotlinx.coroutines.CancellationException
@@ -33,11 +34,12 @@ class WeatherViewModel(
 
     private var loadJob: Job? = null
     private var searchJob: Job? = null
-    private var horizonDebounceJob: Job? = null
-    private var hasInitializedHorizon = false
+    private var rangeDebounceJob: Job? = null
+    private var hasInitializedRange = false
     private var lastLoadedLocationConfig: LocationConfigKey? = null
 
     private data class LocationConfigKey(
+        val isAutoMode: Boolean,
         val manualSelection: ActiveSelection,
         val autoWeekdayEnabled: Boolean,
         val savedCombinations: List<CityCombination>,
@@ -50,16 +52,23 @@ class WeatherViewModel(
     private fun observePreferences() {
         viewModelScope.launch {
             repository.preferencesFlow.collectLatest { prefs ->
-                val initialHorizon = if (!hasInitializedHorizon) {
-                    hasInitializedHorizon = true
-                    prefs.selectedHorizonHours
+                val initialStart: Int
+                val initialEnd: Int
+                if (!hasInitializedRange) {
+                    hasInitializedRange = true
+                    initialStart = prefs.selectedStartHour
+                    initialEnd = prefs.selectedEndHour.coerceAtLeast(initialStart)
                 } else {
-                    _uiState.value.selectedHourIndex
+                    initialStart = _uiState.value.selectedStartHour
+                    initialEnd = _uiState.value.selectedEndHour
                 }
 
                 _uiState.update { state ->
                     state.copy(
-                        selectedHourIndex = initialHorizon,
+                        selectedStartHour = initialStart,
+                        selectedEndHour = initialEnd,
+                        isAutoMode = prefs.isAutoMode,
+                        displayMode = prefs.displayMode,
                         autoWeekdayEnabled = prefs.autoWeekdayEnabled,
                         savedCombinations = prefs.savedCombinations,
                         recentLocations = prefs.recentLocations,
@@ -67,12 +76,14 @@ class WeatherViewModel(
                 }
 
                 val configKey = LocationConfigKey(
+                    isAutoMode = prefs.isAutoMode,
                     manualSelection = prefs.manualSelection,
                     autoWeekdayEnabled = prefs.autoWeekdayEnabled,
                     savedCombinations = prefs.savedCombinations,
                 )
                 if (configKey != lastLoadedLocationConfig) {
                     lastLoadedLocationConfig = configKey
+                    _uiState.update { it.copy(isManualWindowOverride = false) }
                     loadForecast(forceRefresh = false)
                 }
             }
@@ -88,20 +99,41 @@ class WeatherViewModel(
                     isLoading = !hadData,
                     isRefreshing = hadData && forceRefresh,
                     errorMessage = null,
+                    isManualWindowOverride = if (forceRefresh) false else it.isManualWindowOverride,
                 )
             }
             try {
-                val horizonOverride = if (hasInitializedHorizon) _uiState.value.selectedHourIndex else null
+                val stateSnapshot = _uiState.value
+                val shouldPassManualOverride = hasInitializedRange &&
+                    !stateSnapshot.isAutoMode &&
+                    stateSnapshot.forecast?.resolvedCommuteWindow?.isRecurringCommute != true
+                val startOverride = if (shouldPassManualOverride) stateSnapshot.effectiveStartHour else null
+                val endOverride = if (shouldPassManualOverride) stateSnapshot.selectedEndHour else null
                 val result = repository.loadActiveForecast(
                     forceRefresh = forceRefresh,
-                    horizonOverride = horizonOverride,
+                    startHourOverride = startOverride,
+                    endHourOverride = endOverride,
                 )
                 val maxIndex = (result.hours.size - 1).coerceAtLeast(0)
-                val activeHorizon = if (hasInitializedHorizon) {
-                    _uiState.value.selectedHourIndex.coerceIn(0, maxIndex)
+                val commuteWindow = result.resolvedCommuteWindow
+                val activeStart: Int
+                val activeEnd: Int
+                if (result.isAutoMode) {
+                    // Auto mode evaluates strictly current hour (0..0) while preserving saved manual range.
+                    activeStart = _uiState.value.selectedStartHour.coerceIn(0, minOf(WeatherEvaluator.MAX_HORIZON_HOUR, maxIndex))
+                    activeEnd = _uiState.value.selectedEndHour.coerceIn(activeStart, minOf(WeatherEvaluator.MAX_HORIZON_HOUR, maxIndex))
+                } else if (commuteWindow != null && commuteWindow.isRecurringCommute && !stateSnapshot.isManualWindowOverride) {
+                    hasInitializedRange = true
+                    activeStart = commuteWindow.startHourIndex.coerceIn(0, maxIndex)
+                    activeEnd = commuteWindow.endHourIndex.coerceIn(activeStart, maxIndex)
+                } else if (hasInitializedRange && commuteWindow == null) {
+                    val maxSliderIndex = minOf(WeatherEvaluator.MAX_HORIZON_HOUR, maxIndex)
+                    activeStart = _uiState.value.selectedStartHour.coerceIn(0, maxSliderIndex)
+                    activeEnd = _uiState.value.selectedEndHour.coerceIn(activeStart, maxSliderIndex)
                 } else {
-                    hasInitializedHorizon = true
-                    result.selectedHorizonHours.coerceIn(0, maxIndex)
+                    hasInitializedRange = true
+                    activeStart = result.selectedStartHour.coerceIn(0, maxIndex)
+                    activeEnd = result.selectedEndHour.coerceIn(activeStart, maxIndex)
                 }
                 _uiState.update { state ->
                     state.copy(
@@ -109,15 +141,31 @@ class WeatherViewModel(
                         isRefreshing = false,
                         errorMessage = null,
                         forecast = result,
-                        selectedHourIndex = activeHorizon,
+                        isAutoMode = result.isAutoMode,
+                        autoLocationNotice = result.autoLocationFallbackNotice,
+                        selectedStartHour = activeStart,
+                        selectedEndHour = activeEnd,
+                        isManualWindowOverride = false,
                     )
                 }
-                // Immediately synchronize the home screen widget with the exact same
-                // 0..selectedHorizonHours window evaluated in the app, then enqueue the worker.
-                syncHorizonToWidgetAsync(
-                    horizon = activeHorizon,
-                    hours = result.hours,
-                )
+                // Synchronize the home screen widget with the exact same active window evaluated
+                // in the app (current hour 0..0 in Auto mode, commute window if recurring, or manual range).
+                val updatedState = _uiState.value
+                if (updatedState.isAutoMode || updatedState.isCommuteWindowActive) {
+                    WeatherEvaluator.appearanceForRange(
+                        hours = result.hours,
+                        startHour = updatedState.effectiveStartHour,
+                        endHour = updatedState.effectiveEndHour,
+                    )?.let { onAppearanceEvaluatedForWidget(it) }
+                    onWidgetRefreshRequested(false)
+                } else {
+                    syncRangeToWidgetAsync(
+                        startHour = updatedState.effectiveStartHour,
+                        endHour = updatedState.effectiveEndHour,
+                        hours = result.hours,
+                        utcOffsetSeconds = result.utcOffsetSeconds,
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -134,68 +182,148 @@ class WeatherViewModel(
     }
 
     /**
-     * Updates the selected forecast horizon (0..23) purely from the locally cached forecast.
-     * Never triggers network requests while scrubbing; persists & refreshes the widget once the
-     * user finishes adjusting the slider (with a short 200ms fallback for non-drag adjustments).
+     * Updates the selected forecast range (`0 <= startHour <= endHour <= 24`) purely from the
+     * locally cached forecast. Never triggers network requests while scrubbing; if a recurring
+     * commute route is active, marks the adjustment as a temporary manual override so the user
+     * can explore other hours and revert to the fixed commute window anytime.
      */
-    fun selectHourIndex(index: Int) {
-        val count = _uiState.value.forecast?.hours?.size ?: WeatherEvaluator.FORECAST_HOURS
-        val clamped = index.coerceIn(0, (count - 1).coerceAtLeast(0))
-        if (_uiState.value.selectedHourIndex != clamped) {
-            hasInitializedHorizon = true
-            _uiState.update { it.copy(selectedHourIndex = clamped) }
-            scheduleDeferredHorizonCommit(clamped)
+    fun selectHourRange(startHour: Int, endHour: Int) {
+        val state = _uiState.value
+        val maxAvailable = (state.forecast?.hours?.size?.minus(1) ?: WeatherEvaluator.MAX_MANUAL_SLOT_INDEX)
+            .coerceAtLeast(0)
+        val maxStartIndex = minOf(WeatherEvaluator.MAX_HORIZON_HOUR, maxAvailable)
+        val maxEndIndex = if (state.displayMode == DisplayMode.MINIMAL) {
+            minOf(WeatherEvaluator.MAX_HORIZON_HOUR, maxAvailable)
+        } else {
+            minOf(WeatherEvaluator.MAX_MANUAL_SLOT_INDEX, maxAvailable)
+        }
+        val clampedStart = if (state.displayMode == DisplayMode.MINIMAL) {
+            0
+        } else {
+            startHour.coerceIn(0, maxStartIndex)
+        }
+        val clampedEnd = endHour.coerceIn(clampedStart, maxEndIndex)
+        val hasRecurringCommute = state.resolvedCommuteWindow?.isRecurringCommute == true
+        if (state.selectedStartHour != clampedStart ||
+            state.selectedEndHour != clampedEnd ||
+            (hasRecurringCommute && !state.isManualWindowOverride)
+        ) {
+            hasInitializedRange = true
+            _uiState.update {
+                it.copy(
+                    selectedStartHour = clampedStart,
+                    selectedEndHour = clampedEnd,
+                    isManualWindowOverride = hasRecurringCommute,
+                )
+            }
+            if (!hasRecurringCommute) {
+                scheduleDeferredRangeCommit(clampedStart, clampedEnd)
+            }
         }
     }
 
     /**
-     * Called when the user finishes adjusting the 1–24h slider (or when the Activity stops).
-     * Persists `selectedHorizonHours` in DataStore on [applicationScope] and immediately updates
-     * the home screen widget + enqueues an immediate WorkManager refresh for `0..H`.
+     * Clears any temporary manual slider override and snaps back to the active recurring
+     * commute window (`08:00–18:00` today, remaining `now–18:00`, or `Tomorrow 08:00–18:00`).
      */
-    fun commitSelectedHourIndex() {
-        horizonDebounceJob?.cancel()
-        if (!hasInitializedHorizon) return
-        val horizon = _uiState.value.selectedHourIndex
-        syncHorizonToWidgetAsync(
-            horizon = horizon,
-            hours = _uiState.value.forecast?.hours,
+    fun resetToCommuteWindow() {
+        val state = _uiState.value
+        val commute = state.resolvedCommuteWindow ?: return
+        val maxIndex = (state.forecast?.hours?.size?.minus(1) ?: commute.endHourIndex)
+            .coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                selectedStartHour = commute.startHourIndex.coerceIn(0, maxIndex),
+                selectedEndHour = commute.endHourIndex.coerceIn(0, maxIndex),
+                isManualWindowOverride = false,
+            )
+        }
+        state.forecast?.hours?.let { hours ->
+            WeatherEvaluator.appearanceForRange(
+                hours = hours,
+                startHour = commute.startHourIndex,
+                endHour = commute.endHourIndex,
+            )?.let { onAppearanceEvaluatedForWidget(it) }
+        }
+        onWidgetRefreshRequested(false)
+    }
+
+    /**
+     * Called when the user finishes adjusting the slider (or when the Activity stops).
+     * Persists the active manual window in DataStore on [applicationScope] and immediately updates
+     * the home screen widget + enqueues an immediate WorkManager refresh.
+     */
+    fun commitSelectedHourRange() {
+        rangeDebounceJob?.cancel()
+        if (!hasInitializedRange) return
+        val state = _uiState.value
+        if (state.isAutoMode || state.resolvedCommuteWindow?.isRecurringCommute == true) {
+            // Auto mode and recurring commute routes are resolved directly by WeatherRepository.
+            return
+        }
+        syncRangeToWidgetAsync(
+            startHour = state.effectiveStartHour,
+            endHour = state.effectiveEndHour,
+            hours = state.forecast?.hours,
+            utcOffsetSeconds = state.forecast?.utcOffsetSeconds ?: 0,
         )
     }
 
-    private fun scheduleDeferredHorizonCommit(horizon: Int) {
-        horizonDebounceJob?.cancel()
-        horizonDebounceJob = applicationScope.launch {
-            delay(HORIZON_COMMIT_FALLBACK_MS)
-            if (_uiState.value.selectedHourIndex == horizon) {
-                persistAndPushHorizon(
-                    horizon = horizon,
-                    hours = _uiState.value.forecast?.hours,
+    private fun scheduleDeferredRangeCommit(startHour: Int, endHour: Int) {
+        rangeDebounceJob?.cancel()
+        rangeDebounceJob = applicationScope.launch {
+            delay(RANGE_COMMIT_FALLBACK_MS)
+            val current = _uiState.value
+            if (current.resolvedCommuteWindow?.isRecurringCommute != true &&
+                current.selectedStartHour == startHour &&
+                current.selectedEndHour == endHour
+            ) {
+                persistAndPushRange(
+                    startHour = startHour,
+                    endHour = endHour,
+                    hours = current.forecast?.hours,
+                    utcOffsetSeconds = current.forecast?.utcOffsetSeconds ?: 0,
                 )
             }
         }
     }
 
-    private fun syncHorizonToWidgetAsync(
-        horizon: Int,
+    private fun syncRangeToWidgetAsync(
+        startHour: Int,
+        endHour: Int,
         hours: List<EvaluatedHourWeather>?,
+        utcOffsetSeconds: Int,
     ) {
         applicationScope.launch {
-            persistAndPushHorizon(horizon = horizon, hours = hours)
+            persistAndPushRange(
+                startHour = startHour,
+                endHour = endHour,
+                hours = hours,
+                utcOffsetSeconds = utcOffsetSeconds,
+            )
         }
     }
 
-    private suspend fun persistAndPushHorizon(
-        horizon: Int,
+    private suspend fun persistAndPushRange(
+        startHour: Int,
+        endHour: Int,
         hours: List<EvaluatedHourWeather>?,
+        utcOffsetSeconds: Int,
     ) {
-        val appearance = repository.persistSelectedHorizon(
-            horizonHours = horizon,
+        val appearance = repository.persistSelectedHourRange(
+            startHour = startHour,
+            endHour = endHour,
             evaluatedHours = hours,
+            utcOffsetSeconds = utcOffsetSeconds,
         )
-        // Guard against stale writes: only push RemoteViews / enqueue worker if this horizon is
-        // still the latest selected horizon in the app.
-        if (_uiState.value.selectedHourIndex != horizon) return
+        // Guard against stale writes: only push RemoteViews / enqueue worker if this window is
+        // still the latest active window in the app.
+        val currentState = _uiState.value
+        if (currentState.effectiveStartHour != startHour ||
+            currentState.effectiveEndHour != endHour
+        ) {
+            return
+        }
 
         if (appearance != null) {
             onAppearanceEvaluatedForWidget(appearance)
@@ -242,66 +370,145 @@ class WeatherViewModel(
 
     fun selectSingleLocation(location: WeatherLocation) {
         applicationScope.launch {
-            flushPendingHorizonIfInitialized()
+            flushPendingRangeIfInitialized()
             repository.selectSingleLocation(location)
-            _uiState.update { it.copy(searchQuery = "", searchResults = emptyList()) }
+            _uiState.update {
+                it.copy(
+                    searchQuery = "",
+                    searchResults = emptyList(),
+                    isAutoMode = false,
+                    autoLocationNotice = null,
+                    isManualWindowOverride = false,
+                )
+            }
             onWidgetRefreshRequested(false)
         }
     }
 
     fun selectCombination(combination: CityCombination) {
         applicationScope.launch {
-            flushPendingHorizonIfInitialized()
+            flushPendingRangeIfInitialized()
             repository.selectDualCities(
                 primary = combination.primaryCity,
                 secondary = combination.secondaryCity,
                 combinationId = combination.id,
                 label = combination.displayTitle,
             )
+            _uiState.update {
+                it.copy(
+                    isAutoMode = false,
+                    autoLocationNotice = null,
+                    isManualWindowOverride = false,
+                )
+            }
             onWidgetRefreshRequested(false)
+        }
+    }
+
+    fun hasLocationPermission(): Boolean = repository.hasLocationPermission()
+
+    fun setAutoMode(enabled: Boolean) {
+        applicationScope.launch {
+            flushPendingRangeIfInitialized()
+            repository.setAutoMode(enabled)
+            _uiState.update {
+                it.copy(
+                    isAutoMode = enabled,
+                    isManualWindowOverride = false,
+                    autoLocationNotice = if (!enabled) null else it.autoLocationNotice,
+                )
+            }
+            onWidgetRefreshRequested(false)
+        }
+    }
+
+    fun onLocationPermissionResult(granted: Boolean) {
+        if (_uiState.value.isAutoMode) {
+            loadForecast(forceRefresh = granted)
         }
     }
 
     fun setAutoWeekdayEnabled(enabled: Boolean) {
         applicationScope.launch {
-            flushPendingHorizonIfInitialized()
+            flushPendingRangeIfInitialized()
             repository.setAutoWeekdayEnabled(enabled)
+            _uiState.update {
+                it.copy(
+                    isManualWindowOverride = false,
+                    isAutoMode = if (enabled) false else it.isAutoMode,
+                    autoLocationNotice = if (enabled) null else it.autoLocationNotice,
+                )
+            }
             onWidgetRefreshRequested(false)
+        }
+    }
+
+    fun setDisplayMode(mode: DisplayMode) {
+        if (_uiState.value.displayMode == mode) return
+        _uiState.update { it.copy(displayMode = mode) }
+        val stateSnapshot = _uiState.value
+        val currentHours = stateSnapshot.forecast?.hours
+        val activeCommute = if (stateSnapshot.isCommuteWindowActive) {
+            stateSnapshot.resolvedCommuteWindow
+        } else {
+            null
+        }
+        applicationScope.launch {
+            flushPendingRangeIfInitialized()
+            val appearance = repository.setDisplayMode(
+                mode = mode,
+                evaluatedHours = currentHours,
+                activeCommuteWindow = activeCommute,
+            )
+            if (_uiState.value.displayMode == mode) {
+                if (appearance != null) {
+                    onAppearanceEvaluatedForWidget(appearance)
+                }
+                onWidgetRefreshRequested(false)
+            }
         }
     }
 
     fun saveCombination(combination: CityCombination, activateImmediately: Boolean = false) {
         applicationScope.launch {
-            flushPendingHorizonIfInitialized()
+            flushPendingRangeIfInitialized()
             repository.saveCombination(
                 combination = combination,
                 activateImmediately = activateImmediately,
             )
+            _uiState.update { it.copy(isManualWindowOverride = false) }
             onWidgetRefreshRequested(false)
         }
     }
 
     fun deleteCombination(combinationId: String) {
         applicationScope.launch {
-            flushPendingHorizonIfInitialized()
+            flushPendingRangeIfInitialized()
             repository.deleteCombination(combinationId)
+            _uiState.update { it.copy(isManualWindowOverride = false) }
             onWidgetRefreshRequested(false)
         }
     }
 
-    private suspend fun flushPendingHorizonIfInitialized() {
-        horizonDebounceJob?.cancel()
-        if (hasInitializedHorizon) {
-            repository.persistSelectedHorizon(
-                horizonHours = _uiState.value.selectedHourIndex,
-                evaluatedHours = null,
+    private suspend fun flushPendingRangeIfInitialized() {
+        rangeDebounceJob?.cancel()
+        val state = _uiState.value
+        if (hasInitializedRange &&
+            !state.isAutoMode &&
+            state.resolvedCommuteWindow?.isRecurringCommute != true
+        ) {
+            repository.persistSelectedHourRange(
+                startHour = state.selectedStartHour,
+                endHour = state.selectedEndHour,
+                evaluatedHours = state.forecast?.hours,
+                utcOffsetSeconds = state.forecast?.utcOffsetSeconds ?: 0,
             )
         }
     }
 
     companion object {
         private const val SEARCH_DEBOUNCE_MS = 300L
-        private const val HORIZON_COMMIT_FALLBACK_MS = 200L
+        private const val RANGE_COMMIT_FALLBACK_MS = 200L
 
         fun factory(
             repository: WeatherRepository,

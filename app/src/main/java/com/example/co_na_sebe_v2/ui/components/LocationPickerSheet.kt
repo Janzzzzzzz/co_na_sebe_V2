@@ -22,9 +22,12 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,6 +38,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.co_na_sebe_v2.domain.model.CityCombination
 import com.example.co_na_sebe_v2.domain.model.DayOfWeekUtil
+import com.example.co_na_sebe_v2.domain.model.DisplayMode
 import com.example.co_na_sebe_v2.domain.model.WeatherLocation
 import com.example.co_na_sebe_v2.ui.state.WeatherUiState
 
@@ -62,7 +69,10 @@ fun LocationPickerSheet(
     onQueryChange: (String) -> Unit,
     onSelectSingleLocation: (WeatherLocation) -> Unit,
     onSelectCombination: (CityCombination) -> Unit,
+    onToggleAutoMode: (Boolean) -> Unit,
     onToggleAutoWeekday: (Boolean) -> Unit,
+    onSelectDisplayMode: (DisplayMode) -> Unit,
+    onRefresh: () -> Unit,
     onSaveCombination: (CityCombination, Boolean) -> Unit,
     onDeleteCombination: (String) -> Unit,
     onSearchLocationsOnce: suspend (String) -> List<WeatherLocation>,
@@ -86,7 +96,7 @@ fun LocationPickerSheet(
                 .navigationBarsPadding(),
         ) {
             Text(
-                text = "Locations & combinations",
+                text = "Location & settings",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             )
             Spacer(Modifier.height(12.dp))
@@ -179,6 +189,62 @@ fun LocationPickerSheet(
 
             Spacer(Modifier.height(18.dp))
 
+            // Auto current-location mode toggle card (mutually exclusive with manual cities & routes)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (uiState.isAutoMode) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Auto",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            )
+                            Text(
+                                text = if (uiState.isAutoMode && uiState.forecast != null) {
+                                    "${uiState.forecast.title} · Current hour only"
+                                } else {
+                                    "Current device location · Current hour only"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = uiState.isAutoMode,
+                        onCheckedChange = { enabled ->
+                            onToggleAutoMode(enabled)
+                            if (enabled) onDismiss()
+                        },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
             // Auto-weekday schedule toggle card
             val todayName = DayOfWeekUtil.shortName(DayOfWeekUtil.todayIsoWeekday())
             val todayMatch = uiState.savedCombinations.firstOrNull {
@@ -214,7 +280,12 @@ fun LocationPickerSheet(
                             )
                             Text(
                                 text = if (todayMatch != null) {
-                                    "Today ($todayName): ${todayMatch.displayTitle}"
+                                    val windowSuffix = if (todayMatch.isRecurringCommute) {
+                                        " (${todayMatch.commuteWindowLabel})"
+                                    } else {
+                                        ""
+                                    }
+                                    "Today ($todayName): ${todayMatch.displayTitle}$windowSuffix"
                                 } else {
                                     "No combination scheduled for $todayName"
                                 },
@@ -224,9 +295,105 @@ fun LocationPickerSheet(
                         }
                     }
                     Switch(
-                        checked = uiState.autoWeekdayEnabled,
+                        checked = uiState.autoWeekdayEnabled && !uiState.isAutoMode,
                         onCheckedChange = onToggleAutoWeekday,
                     )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Display mode toggle card (Minimal vs. Detailed)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.ViewAgenda,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Display mode",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val modes = listOf(
+                        DisplayMode.MINIMAL to "Minimal",
+                        DisplayMode.DETAILED to "Detailed",
+                    )
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        modes.forEachIndexed { index, (mode, label) ->
+                            SegmentedButton(
+                                selected = uiState.displayMode == mode,
+                                onClick = { onSelectDisplayMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = modes.size,
+                                ),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = when (uiState.displayMode) {
+                            DisplayMode.MINIMAL ->
+                                "Clean view with centered 3D character and single-handle slider from Now."
+                            DisplayMode.DETAILED ->
+                                "Full weather readout with temperature, rain indicator, and two-handle range slider."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Manual Open-Meteo weather refresh action (bypasses cache)
+            FilledTonalButton(
+                onClick = onRefresh,
+                enabled = !uiState.isRefreshing,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (uiState.isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Refreshing weather…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Refresh weather")
                 }
             }
 
@@ -389,8 +556,17 @@ private fun CombinationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val subtitleText = buildString {
+                    append(combination.pairSubtitle)
+                    append(" · ")
+                    append(combination.scheduleSummary)
+                    if (combination.isRecurringCommute) {
+                        append(" · ")
+                        append(combination.commuteWindowLabel)
+                    }
+                }
                 Text(
-                    text = "${combination.pairSubtitle} · ${combination.scheduleSummary}",
+                    text = subtitleText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

@@ -110,10 +110,11 @@ object WeatherWidgetUpdater {
     }
 
     /**
-     * Loads the active location or weekday two-city combination AND the persisted
-     * `selectedHorizonHours` from the shared DataStore repository, evaluates the exact same
-     * `0..selectedHorizonHours` worst-case window & outfit/umbrella rules as the main app,
-     * and updates all home screen widget instances.
+     * Loads the active location or weekday two-city combination AND the effective time window
+     * from the shared DataStore repository (using [com.example.co_na_sebe_v2.domain.evaluator.CommuteWindowResolver]
+     * for recurring commute routes, or the persisted manual range / Auto fallback otherwise),
+     * evaluates the exact same range-bounded worst-case window & outfit/umbrella rules as the
+     * main app, and updates all home screen widget instances.
      *
      * @return `true` if the active forecast was evaluated successfully, or `false` if offline
      *         fallback to the last persisted appearance was used.
@@ -129,19 +130,31 @@ object WeatherWidgetUpdater {
         val app = context.applicationContext as CoNaSebeApp
         val liveAppearance = runCatching {
             val forecast = app.repository.loadActiveForecast(forceRefresh = forceRefresh)
-            val evaluatedHour = forecast.hours.getOrNull(
-                forecast.selectedHorizonHours.coerceIn(0, (forecast.hours.size - 1).coerceAtLeast(0)),
-            )
-            val appearance = WeatherEvaluator.appearanceForHorizon(
+            val commute = forecast.resolvedCommuteWindow
+            val startHour = when {
+                forecast.isAutoMode -> 0
+                commute != null && commute.isRecurringCommute -> commute.startHourIndex
+                else -> forecast.selectedStartHour
+            }
+            val endHour = when {
+                forecast.isAutoMode -> 0
+                commute != null && commute.isRecurringCommute -> commute.endHourIndex
+                else -> forecast.selectedEndHour
+            }
+            val evaluatedRange = WeatherEvaluator.evaluateRange(
                 hours = forecast.hours,
-                selectedHorizonHours = forecast.selectedHorizonHours,
+                startHour = startHour,
+                endHour = endHour,
             )
+            val appearance = evaluatedRange?.appearance
             Log.d(
                 TAG,
-                "Widget sync: title='${forecast.title}' dual=${forecast.isDualCity} " +
-                    "horizon=0..${forecast.selectedHorizonHours} " +
-                    "minTemp=${evaluatedHour?.windowMinApparentTemperatureC} " +
-                    "maxRain=${evaluatedHour?.windowMaxPrecipitationProbability}% -> $appearance",
+                "Widget sync: title='${forecast.title}' auto=${forecast.isAutoMode} " +
+                    "dual=${forecast.isDualCity} " +
+                    "commute=${commute?.displayLabel ?: "none"} " +
+                    "range=$startHour..$endHour " +
+                    "minTemp=${evaluatedRange?.minApparentTemperatureC} " +
+                    "maxRain=${evaluatedRange?.maxPrecipitationProbability}% -> $appearance",
             )
             appearance
         }.getOrNull()
@@ -188,9 +201,15 @@ object WeatherWidgetUpdater {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val trimmedBitmap = WidgetBitmapTrimmer.loadTrimmedWidgetBitmap(context, drawableRes)
+
         widgetIds.forEach { appWidgetId ->
             val views = RemoteViews(context.packageName, R.layout.widget_character_layout).apply {
-                setImageViewResource(R.id.widget_character_image, drawableRes)
+                if (trimmedBitmap != null) {
+                    setImageViewBitmap(R.id.widget_character_image, trimmedBitmap)
+                } else {
+                    setImageViewResource(R.id.widget_character_image, drawableRes)
+                }
                 setOnClickPendingIntent(R.id.widget_root, pendingIntent)
                 setOnClickPendingIntent(R.id.widget_character_image, pendingIntent)
             }

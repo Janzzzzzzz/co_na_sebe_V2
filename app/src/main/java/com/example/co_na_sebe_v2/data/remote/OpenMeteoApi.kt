@@ -9,7 +9,7 @@ interface OpenMeteoForecastApi {
         @Query("latitude") latitude: Double,
         @Query("longitude") longitude: Double,
         @Query("hourly") hourly: String = HOURLY_FIELDS,
-        @Query("forecast_days") forecastDays: Int = 2,
+        @Query("forecast_days") forecastDays: Int = 3,
         @Query("timezone") timezone: String = "auto",
     ): ForecastResponseDto
 

@@ -20,6 +20,7 @@ val WarmOnTertiaryContainerLight = Color(0xFF221533)
 
 val SurfaceLight = Color(0xFFF7F9FC)
 val SurfaceContainerLight = Color(0xFFECEFF4)
+val SurfaceContainerHighLight = Color(0xFFE5E9F0)
 val OnSurfaceLight = Color(0xFF181C20)
 val OnSurfaceVariantLight = Color(0xFF42474E)
 
@@ -40,5 +41,6 @@ val WarmOnTertiaryContainerDark = Color(0xFFEDDCFF)
 
 val SurfaceDark = Color(0xFF101418)
 val SurfaceContainerDark = Color(0xFF1C2025)
+val SurfaceContainerHighDark = Color(0xFF262B31)
 val OnSurfaceDark = Color(0xFFE0E2E8)
 val OnSurfaceVariantDark = Color(0xFFC2C7CE)

@@ -3,6 +3,8 @@ package com.example.co_na_sebe_v2
 import android.app.Application
 import com.example.co_na_sebe_v2.data.local.AppPreferencesStore
 import com.example.co_na_sebe_v2.data.local.WeatherCache
+import com.example.co_na_sebe_v2.data.location.AndroidDeviceLocationProvider
+import com.example.co_na_sebe_v2.data.location.DeviceLocationProvider
 import com.example.co_na_sebe_v2.data.remote.NetworkModule
 import com.example.co_na_sebe_v2.data.repository.WeatherRepository
 import com.example.co_na_sebe_v2.widget.WeatherWidgetUpdater
@@ -28,12 +30,17 @@ class CoNaSebeApp : Application() {
         WeatherCache(preferencesStore)
     }
 
+    val deviceLocationProvider: DeviceLocationProvider by lazy {
+        AndroidDeviceLocationProvider(applicationContext)
+    }
+
     val repository: WeatherRepository by lazy {
         WeatherRepository(
             forecastApi = NetworkModule.forecastApi,
             geocodingApi = NetworkModule.geocodingApi,
             preferencesStore = preferencesStore,
             cache = weatherCache,
+            deviceLocationProvider = deviceLocationProvider,
         )
     }
 
